@@ -114,3 +114,15 @@ test('电脑任务沿用实时语音，松手只提交一次，等待 Mac 回执
   f.engine.cancel();
   assert.deepEqual(f.sent.at(-1),{type:'voice.cancel',id});
 });
+
+test('智能执行只携带自动标记，松手一次，不重复转发文字',async()=>{
+  const f=fixture(); await f.engine.start('auto');
+  const id=f.engine.current.id;
+  assert.deepEqual(f.sent,[{type:'voice.start',id,mode:'command',taskMode:'auto'}]);
+  f.engine.receive({type:'voice.ready',id});
+  f.frame([1,0]); await f.engine.stop(); await f.engine.stop();
+  f.engine.receive({type:'voice.final',id,text:'帮我看一下这个网页'});
+  assert.equal(f.sent.filter(m=>m.type==='voice.stop').length,1);
+  assert.equal(f.sent.filter(m=>m.type==='instruction').length,0);
+  assert.ok([...f.timers.values()].some(t=>t.ms===225000));
+});

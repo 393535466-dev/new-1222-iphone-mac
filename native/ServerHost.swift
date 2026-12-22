@@ -43,14 +43,64 @@ final class ServerHost: ObservableObject {
     private var permissionTimer: Timer?
     private var generation = UUID()
 
-    func openDesktopAgent() {
-        let helper = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Applications/ZhangKongDesktop.app")
-        if !NSWorkspace.shared.open(helper) {
-            let alert = NSAlert()
-            alert.messageText = "未能启动电脑任务"
-            alert.informativeText = "请先按本版本说明安装 OpenSkydive 本机组件。常用语音指令仍可直接执行。"
-            alert.runModal()
+    @Published var desktopStatus = "智能执行 · 正在准备"
+    private var launchingDesktop = false
+    private var desktopLaunches: [Date] = []
+    private let desktopID = "dev.iphonecomputer.zhangkong.desktop"
+    private let desktopBundle = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Applications/ZhangKongDesktop.app")
+
+    private func desktopApp() -> NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: desktopID).first {
+            !$0.isTerminated && $0.bundleURL?.standardizedFileURL.path == desktopBundle.standardizedFileURL.path
+        }
+    }
+
+    func refreshDesktop() {
+        desktopLaunches.removeAll()
+        if let agent = desktopApp() {
+            desktopStatus = "智能执行 · 正在重新连接"
+            agent.terminate()
+        } else {
+            ensureDesktop()
+        }
+    }
+
+    private func ensureDesktop() {
+        guard running, !stopping, !launchingDesktop, !paused else { return }
+        if let agent = desktopApp() {
+            let file = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".palm-skydive/zhangkong-status")
+            let status = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+            let prefix = String(agent.processIdentifier) + " "
+            let kind = status.hasPrefix(prefix) ? String(status.dropFirst(prefix.count)) : ""
+            let message = ["ready":"智能执行 · 已就绪", "permissions":"智能执行 · 请检查权限",
+                           "model_offline":"智能执行 · 正在准备本机模型", "busy":"智能执行 · 操作中"]
+            desktopStatus = message[kind] ?? "智能执行 · 正在连接"
+            return
+        }
+        guard FileManager.default.isExecutableFile(atPath: desktopBundle.appendingPathComponent("Contents/MacOS/ZhangKongDesktop").path) else {
+            desktopStatus = "智能执行 · 未安装读屏组件"
+            return
+        }
+        desktopLaunches = desktopLaunches.filter { Date().timeIntervalSince($0) < 60 }
+        guard desktopLaunches.count < 3 else {
+            desktopStatus = "智能执行 · 请检查组件"
+            return
+        }
+        desktopLaunches.append(Date())
+        launchingDesktop = true
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.addsToRecentItems = false
+        config.environment = ["ZHANGKONG_PARENT": String(ProcessInfo.processInfo.processIdentifier)]
+        Task { @MainActor in
+            defer { self.launchingDesktop = false }
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: self.desktopBundle, configuration: config)
+            } catch {
+                self.desktopStatus = "智能执行 · 组件启动失败"
+            }
         }
     }
 
@@ -153,7 +203,10 @@ final class ServerHost: ObservableObject {
             try child.run()
             if permissionTimer == nil {
                 permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                    Task { @MainActor [weak self] in self?.accessibility = AXIsProcessTrusted() }
+                    Task { @MainActor [weak self] in
+                        self?.accessibility = AXIsProcessTrusted()
+                        self?.ensureDesktop()
+                    }
                 }
             }
         } catch {
@@ -266,6 +319,7 @@ final class ServerHost: ObservableObject {
         switch event["event"] as? String {
         case "ready":
             running = true
+            ensureDesktop()
             httpURL = event["httpURL"] as? String ?? ""
             httpsURL = event["httpsURL"] as? String ?? ""
             pairURL = event["pairURL"] as? String ?? ""

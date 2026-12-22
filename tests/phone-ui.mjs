@@ -315,3 +315,26 @@ test('电脑任务需显式选择，展示 Mac 确认和停止状态，不影响
   ui.phone.handleMessage({type:'result',id:ui.sent.at(-1).id,ok:true});
   await fast;
 });
+
+test('默认入口自动接管读屏进度，结束后仍然可以快速执行，确认模式保留',async()=>{
+  const ui=await loadPhone();
+  ui.phone.handleMessage({type:'welcome',capabilities:{thinking:true,desktop:true,automatic:true},executionMode:'live',speechConfigured:true,apps:[]});
+  assert.equal(ui.element('voice-mode-command').textContent,'智能执行');
+  assert.equal(ui.element('voice-mode-desktop').hidden,true);
+  const task=ui.phone.runInstruction('双击当前页面的文件图标');
+  const {id,taskMode}=ui.sent.at(-1);
+  assert.equal(taskMode,'auto');
+  ui.phone.handleMessage({type:'desktop.progress',id,stage:'pending',message:'请确认'});
+  assert.equal(ui.sent.at(-1).type,'desktop.heartbeat');
+  assert.equal(ui.element('#voice-state').textContent,'等待 Mac 确认');
+  ui.element('#cancel-voice').onclick();
+  assert.equal(ui.sent.at(-1).type,'cancel');
+  ui.phone.handleMessage({type:'result',id,ok:false,message:'已停止',data:{kind:'desktop',status:'stopped'}});
+  await task;
+  const again=ui.phone.runInstruction('打开微信');
+  assert.equal(ui.sent.at(-1).taskMode,'auto');
+  ui.phone.handleMessage({type:'result',id:ui.sent.at(-1).id,ok:true});
+  await again;
+  ui.element('voice-mode-transcribe').onclick();
+  assert.equal(ui.phone.state.voiceMode,'transcribe');
+});

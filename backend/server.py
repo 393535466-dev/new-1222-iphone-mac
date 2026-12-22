@@ -368,6 +368,10 @@ class Connection:
             if request_id in self.cancelled or not self.allowed():
                 return failure("本次提问已取消，尚未执行电脑操作")
 
+        return await self.execute_plan(plan, request_id, data)
+
+    async def execute_plan(self, plan, request_id, data):
+        from . import planner
         plan = planner.validate_plan(plan, self.apps, local_input=plan.get("source") == "local")
         await self.send(dict(plan, type="plan", id=request_id))
         if plan["decision"] != "execute":

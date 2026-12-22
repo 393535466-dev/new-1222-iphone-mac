@@ -14,8 +14,7 @@ struct PhoneMacRebuildApp: App {
             Button(model.paused ? "恢复电脑控制" : "暂停电脑控制") { model.setPaused(!model.paused) }
                 .disabled(!model.running)
             Button("刷新配对码") { model.rotatePair() }.disabled(!model.running || model.httpsURL.isEmpty)
-            Button("启动电脑任务 · OpenSkydive") { model.openDesktopAgent() }
-                .disabled(!model.running || model.paused)
+            Text(model.desktopStatus)
             Button("查看本机日志") { model.openLogs() }
             Divider()
             Button("退出掌控") { NSApp.terminate(nil) }
@@ -179,12 +178,13 @@ struct SettingsView: View {
                         Button("打开 Mac 麦克风设置") { model.openPermission("microphone") }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
-                GroupBox("电脑任务 · OpenSkydive") {
+                GroupBox("智能执行") {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("启动后，在手机语音页选择“电脑任务”。每次提交都需要在 Mac 核对并允许。屏幕由这台 Mac 的本机视觉模型分析，手机语音仍使用已配置的转写服务。")
+                        Text("打开掌控后直接在手机上说话。常用指令直接执行，读屏任务先在 Mac 确认，再由本机视觉模型处理。语音仍使用已配置的转写服务。")
                         Text("首次使用需为 ZhangKongDesktop 授予辅助功能、屏幕录制和输入监控。按两次 Esc 可停止任务，已执行的操作无法撤销。")
                             .foregroundStyle(.secondary)
-                        Button("启动电脑任务 · OpenSkydive") { model.openDesktopAgent() }
+                        Text(model.desktopStatus)
+                        Button("重新连接智能执行服务") { model.refreshDesktop() }
                             .disabled(!model.running || model.paused)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }

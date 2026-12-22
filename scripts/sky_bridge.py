@@ -16,6 +16,23 @@ from open_skydive import app as sky
 
 ROOT = Path.home() / ".palm-skydive"
 LEASE_SECONDS = 8
+PARENT = int(os.environ.get("ZHANGKONG_PARENT", "0"))
+
+
+class BackgroundTray(sky.Tray):
+    def show(self):
+        # The parent owns the menu bar and process lifetime.
+        pass
+
+
+class BackgroundPanel(sky.Panel):
+    def show(self):
+        self.notices_window.setProperty("shown", True)
+
+    def set_question(self, text, choices):
+        super().set_question(text, choices)
+        self.input_window.setProperty("shown", bool(text))
+
 
 
 def local_only(settings):
@@ -90,9 +107,31 @@ class PalmApp(sky.App):
             self.stop()
             self.result = "stopping"
 
+    def maintain(self):
+        try:
+            os.kill(PARENT, 0)
+        except ProcessLookupError:
+            self.quit()
+            return
+        status = self.check()
+        if status != getattr(self, "last_health", None):
+            (ROOT / "zhangkong-status").write_text(f"{os.getpid()} {status}")
+            self.last_health = status
+        if status == "permissions" and self._startup_error.startswith("OpenSkydive needs"):
+            with self._mac.adapter.permissions() as permissions:
+                if not list(permissions.missing()) and self._mac.input_monitoring.granted():
+                    self.quit()  # The host relaunches after a new macOS permission grant.
+        if status == "model_offline" and self.model_process and self.model_process.poll() is not None:
+            now = time.monotonic()
+            if now >= getattr(self, "retry_after", 0):
+                self.retry_after = now + 30
+                self.prepare_model()
+
     def start(self):
         if not local_only(self._settings):
             raise RuntimeError("Only the local visual model and local desktop are supported")
+        if PARENT:
+            sky.QApplication.instance().setQuitOnLastWindowClosed(False)
         super().start()
         if not self._startup_error:
             self.prepare_model()
@@ -100,6 +139,10 @@ class PalmApp(sky.App):
         self.watch = QTimer(self)
         self.watch.timeout.connect(self.expire)
         self.watch.start(500)
+        if PARENT:
+            self.health = QTimer(self)
+            self.health.timeout.connect(self.maintain)
+            self.health.start(2000)
         logging.info("Palm bridge ready, desktop enabled=%s", self._startup_error is None)
         self.owner = self.dialog = self.remote = None
         self.result = "unknown"
@@ -225,6 +268,9 @@ if __name__ == "__main__":
     os.umask(0o077)
     os.environ["NO_PROXY"] = os.environ["no_proxy"] = "localhost,127.0.0.1,::1"
     from sky_coordinates import LocalDesktop, local_prompt, local_schema
+    if PARENT:
+        sky.Panel = BackgroundPanel
+        sky.Tray = BackgroundTray
     sky.Desktop = LocalDesktop
     sky.load_prompt = local_prompt
     sky.reply_schema = local_schema

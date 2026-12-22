@@ -1,6 +1,7 @@
 """Thinking requests use a background task, leaving manual control responsive."""
 import asyncio
 import time
+from . import automatic
 from .desktop import DesktopTask
 from .server import Connection, create_app, failure
 from .task_agent import QUERY_OPS, AgentRunner, TaskModel
@@ -16,7 +17,7 @@ class TaskConnection(Connection):
         return self.secure and not self.state.task_simulated and not self.state.task_preview
 
     def accept_voice_task(self, mode):
-        return mode in ("standard", "agent") or (mode == "desktop" and self.desktop_enabled())
+        return mode in ("standard", "agent") or (mode in ("desktop", "auto") and self.desktop_enabled())
 
     async def check_voice_task(self, mode):
         if mode == "desktop":
@@ -27,7 +28,7 @@ class TaskConnection(Connection):
         if value.get("type") == "welcome":
             value = dict(value, capabilities={"thinking": True}, executionMode="simulation" if self.state.task_simulated else "live")
             if self.desktop_enabled():
-                value["capabilities"]["desktop"] = True
+                value["capabilities"].update(desktop=True, automatic=True)
             if self.state.task_preview:
                 value["experience"] = "task-preview"
         await super().send(value)
@@ -115,13 +116,39 @@ class TaskConnection(Connection):
             self.runners.pop(request_id, None)
             self.state.active_desktop = None
 
+    async def automatic_instruction(self, value):
+        if not self.desktop_enabled():
+            return failure("智能执行需要配对后的 HTTPS 连接。")
+        if self.state.active_desktop:
+            return failure("电脑任务仍在进行，请先停止或等待完成。")
+        route, payload = automatic.route(value.get("text"), self.apps)
+        if route == "clarify":
+            return {"ok": True, "message": payload, "verification": "unverified",
+                    "data": {"decision": "clarify", "kind": "answer", "question": value.get("text", "")}}
+        if route == "local":
+            return await self.execute_plan(payload, value["id"], {"source": "local"})
+        if route == "standard":
+            return await super().instruction(dict(value, text=payload, taskMode="standard"))
+        if route == "auto":
+            result = await self.agent_instruction(value)
+            if result.get("data", {}).get("decision") != "desktop":
+                return result
+        if not self.allowed() or value["id"] in self.cancelled:
+            return failure("任务已取消。")
+        return await self.desktop(value)
+
     async def instruction(self, value):
+        if value.get("taskMode") == "auto":
+            return await self.automatic_instruction(value)
         if value.get("taskMode") == "desktop":
             return await self.desktop(value)
         if value.get("taskMode") in (None, "standard"):
             return await super().instruction(value)
         if value.get("taskMode") not in ("agent", "quick"):
             return failure("任务模式无效，请重新选择语音模式。")
+        return await self.agent_instruction(value)
+
+    async def agent_instruction(self, value):
         request_id = value["id"]
         started = time.perf_counter()
         computer = await self.state.task_computer_factory(value)

@@ -44,4 +44,4 @@ if cfg.openai_base_url.rstrip("/") != "http://127.0.0.1:18942/v1" or cfg.openai_
     raise SystemExit("现有 OpenSkydive 配置不符合本机模式，已保留原文件。请查看 README。")
 PY
 "$sky/.venv/bin/python" "$here/sky_bundle.py"
-echo "准备完成。在掌控菜单栏选择「启动电脑任务 · OpenSkydive」。"
+echo "准备完成。打开掌控即可自动连接智能执行服务。"

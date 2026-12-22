@@ -213,3 +213,51 @@ class DesktopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.event())["ok"])
         self.assertEqual(sum(x["op"] == "start" for x in self.requests), 2)
         self.assertTrue(self.stopped.is_set())
+
+    async def auto(self, identity, text):
+        await self.ws.send_json({"type": "instruction", "id": identity, "taskMode": "auto", "text": text})
+
+    async def test_auto_fast_path_skips_context_and_model_even_without_desktop(self):
+        self.check = "permissions"
+        self.bridge.calls.clear()
+        await self.auto("quick", "请帮我打开 Safari 好吗？")
+        self.assertTrue((await self.event())["ok"])
+        self.assertEqual(self.bridge.calls, [{"op": "app.open", "appID": "com.apple.Safari"}])
+        await self.auto("safe", "不要点击网页里的按钮")
+        self.assertEqual((await self.event())["data"]["decision"], "clarify")
+        self.assertEqual(len(self.bridge.calls), 1)
+        self.assertFalse(self.requests)
+        self.model.assert_not_awaited()
+
+    async def test_auto_voice_one_final_one_desktop_no_keyboard(self):
+        self.stages = ["pending", "done"]
+        with patch("backend.speech.SpeechSession", Speech):
+            await self.ws.send_json({"type":"voice.start","id":"one","mode":"command","taskMode":"auto"})
+            await self.event("voice.ready")
+            await self.ws.send_bytes(b"\x01\x00" * 160)
+            await self.event("voice.partial")
+            self.assertFalse(self.requests)
+            for _ in range(2):
+                await self.ws.send_json({"type":"voice.stop","id":"one"})
+            self.assertEqual((await self.event("desktop.progress"))["stage"], "pending")
+            self.assertEqual((await self.event())["data"]["status"], "done")
+        self.assertEqual([x["text"] for x in self.requests if x["op"] == "start"], ["在测试页面搜索 GitHub Actions"])
+        self.model.assert_not_awaited()
+        self.assertFalse(any(x["op"] == "keyboard.text" for x in self.bridge.calls))
+
+    async def test_auto_handoff_only_original_text_no_replay(self):
+        self.model.return_value = ({"decision":"desktop","actions":[],"finish":False}, {})
+        self.stages = ["pending","declined"]
+        text = "将浏览器最左边那个栏目展开"
+        for _ in range(2):
+            await self.auto("vis", text)
+            self.assertEqual((await self.event())["data"]["status"], "declined")
+        self.assertEqual(self.model.await_count, 1)
+        self.assertEqual([x["text"] for x in self.requests if x["op"]=="start"], [text])
+
+    async def test_auto_never_falls_back_to_typing_on_permission_failure(self):
+        self.check = "permissions"
+        await self.auto("blocked", "点击页面里的搜索框")
+        self.assertEqual((await self.event())["data"]["status"], "permissions")
+        self.assertFalse(any(x["op"] == "keyboard.text" for x in self.bridge.calls))
+        self.model.assert_not_awaited()

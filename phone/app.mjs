@@ -1,6 +1,6 @@
 import {NAMESPACE,DEFAULT_SETTINGS,parseSettings,validateAction,requestID,createMovementQueue,SYSTEM_KEYS,MODIFIERS,normalizeWebURL,normalizeKeyboardKey,describeReceiptResult} from './core.mjs';
 import {createPointerController,viewportFrame,padCursorPosition} from './interaction.mjs';
-import {createHoldVoice,capturePCM} from './voice.mjs?v=1.3.0-1300';
+import {createHoldVoice,capturePCM} from './voice.mjs?v=1.4.0-1400';
 import {MAC_ROWS,KEY_LABELS,keyboardAction,bindLocalTyping} from './keyboard.mjs';
 import {APP_PAGE_SIZE,bindAppPageSwipe,createAppIcons} from './apps.mjs?v=1.1.0-1102';
 import {createInlineKeyboard,INLINE_ROWS,INLINE_SYMBOL_ROWS} from './inline-keyboard.mjs';
@@ -30,10 +30,12 @@ const appIcons = createAppIcons({request: appIDs => request('command',{action:va
 state.taskPreview = false;
 state.thinkingAvailable = false;
 state.desktopAvailable = false;
+state.smartAvailable = false;
+function smartMode() { return state.smartAvailable && state.voiceMode === 'command'; }
 state.desktopIssue = null;
 state.desktopProgress = null;
 function desktopMode() { return state.voiceMode === 'desktop'; }
-function desktopActive() { return desktopMode() && (state.instructionBusy || state.voice?.phase === 'processing'); }
+function desktopActive() { return (desktopMode() || (smartMode() && Boolean(state.desktopProgress))) && (state.instructionBusy || state.voice?.phase === 'processing'); }
 function sustainDesktop(id) {
   clearTimeout(state.desktopTimer);
   if (!desktopActive() || state.desktopProgress?.id !== id || !state.connected || state.paused) return;
@@ -48,7 +50,7 @@ function desktopGuidance() {
   return desktopActive() ? '提交后请在 Mac 核对任务并允许' : '例如「把当前网页放大两级」· 需在 Mac 确认';
 }
 state.executionMode = 'simulation';
-function automaticVoice(mode) { return mode === 'command' || mode === 'thinking' || mode === 'desktop'; }
+function automaticVoice(mode) { return mode === 'command' || mode === 'auto' || mode === 'thinking' || mode === 'desktop'; }
 $('#instruction').value = readLocal('draft','');
 $('#typing').value = readLocal('typing','');
 $('#device-name').value = readLocal('deviceName','我的手机');
@@ -75,9 +77,13 @@ function connectionUI(label) {
     }
     $('#send-instruction').textContent = live ? '执行' : '演练';
   }
+  if (smartMode() && !state.voice && state.connected && state.speechConfigured) {
+    $('#voice-hint').textContent = state.instructionBusy ? '正在处理指令…' : '直接说任务 · 常用操作立即执行，读屏前会请你确认';
+  }
   if (desktopMode() && state.connected && !state.voice) $('#voice-hint').textContent = desktopGuidance();
   $$('[data-voice-mode]').forEach(button => {
-    if (button.dataset.voiceMode === 'desktop') button.hidden = !state.desktopAvailable && !desktopMode();
+    if (button.dataset.voiceMode === 'command') button.textContent = state.smartAvailable ? '智能执行' : '立即执行';
+    if (button.dataset.voiceMode === 'desktop') button.hidden = state.smartAvailable || (!state.desktopAvailable && !desktopMode());
   });
   $$('[data-voice-mode="thinking"]').forEach(button => { button.hidden = !state.thinkingAvailable; });
 }
@@ -298,8 +304,9 @@ async function runInstruction(text) {
   const thinking = state.thinkingAvailable && state.voiceMode === 'thinking';
   const payload = {text:value,context:{}};
   if (thinking) payload.taskMode = 'agent';
+  if (smartMode()) payload.taskMode = 'auto';
   if (desktopMode()) payload.taskMode = 'desktop';
-  try { await request('instruction',payload,value,{timeout:desktopMode() ? 210000 : thinking ? 30000 : 120000}); }
+  try { await request('instruction',payload,value,{timeout:smartMode() ? 225000 : desktopMode() ? 210000 : thinking ? 30000 : 120000}); }
   catch (error) { notify(error.message,true); }
   finally { state.instructionBusy = false; state.desktopProgress = null; voiceUI(); }
 }
@@ -329,6 +336,8 @@ function handleMessage(message) {
     if (session && message.deviceID && message.deviceID !== session.deviceID) { state.ws.close(1000,'device mismatch'); session = null; clearLocal('session'); notify('设备身份不匹配，请重新配对',true); return; }
     state.desktopAvailable = message.capabilities?.desktop === true && message.executionMode === 'live'
       && message.experience !== 'task-preview' && window.isSecureContext && location.protocol === 'https:';
+    state.smartAvailable = state.desktopAvailable && message.capabilities?.automatic === true;
+    if (state.smartAvailable && desktopMode()) state.voiceMode = 'command';
     state.taskPreview = message.experience === 'task-preview';
     state.thinkingAvailable = message.capabilities?.thinking === true || state.taskPreview;
     state.executionMode = message.executionMode === 'live' ? 'live' : 'simulation';
@@ -350,8 +359,8 @@ function handleMessage(message) {
     voiceUI(); return;
   }
   if (message.type === 'desktop.progress') {
-    if (!(state.voice?.mode === 'desktop' && state.voice.id === message.id)
-        && state.pending.get(message.id)?.taskMode !== 'desktop') return;
+    if (!(['desktop','auto'].includes(state.voice?.mode) && state.voice.id === message.id)
+        && !['desktop','auto'].includes(state.pending.get(message.id)?.taskMode)) return;
     if (state.desktopProgress?.stage === 'stopping') return;
     state.desktopIssue = null;
     state.desktopProgress = message;
@@ -689,7 +698,7 @@ const classroomSignalHint = {
 function voiceUI() {
   const voice = state.voice, phase = voice?.phase;
   const desktopBusy = desktopActive();
-  const thinkingBusy = state.thinkingAvailable && state.voiceMode === 'thinking' && state.instructionBusy;
+  const thinkingBusy = (smartMode() || (state.thinkingAvailable && state.voiceMode === 'thinking')) && state.instructionBusy;
   $('#record').classList.toggle('recording',phase === 'recording'); $('#record').classList.toggle('waiting',Boolean(voice) && phase !== 'recording');
   $('#record').disabled = state.instructionBusy || phase === 'stopping' || phase === 'processing';
   $('#cancel-voice').classList.toggle('hidden',!voice && !thinkingBusy && !desktopBusy);
@@ -711,6 +720,9 @@ function voiceUI() {
     $('#voice-hint').textContent = automaticVoice(voice.mode)
       ? '松开后自动执行，不需要再次点击' : '这次只转写，等待你确认后再执行';
   }
+  if (smartMode() && voice && phase !== 'recording') {
+    $('#voice-hint').textContent = '自动判断操作方式 · 读屏前会请你确认';
+  }
   if (desktopBusy) {
     $('#voice-state').textContent = {pending:'等待 Mac 确认',thinking:'正在看屏幕',acting:'正在操作 Mac',running:'任务进行中',question:'请在 Mac 回答',stopping:'正在停止任务'}[state.desktopProgress?.stage] || '正在提交任务';
     $('#voice-hint').textContent = desktopGuidance();
@@ -726,7 +738,7 @@ const voiceEngine = createHoldVoice({
     if (state.voice?.phase === 'recording') $('#voice-hint').textContent = classroomSignalHint[level];
   },
   changed:voice => { state.voice = voice; voiceUI(); },
-  started:voice => { state.voiceSubmittedText = null; receipt(voice.id,voice.mode === 'desktop' ? '电脑任务' : voice.mode === 'thinking' ? '思考模式' : voice.mode === 'command' ? '语音指令' : '语音转写'); renderReceipts(); },
+  started:voice => { state.voiceSubmittedText = null; receipt(voice.id,voice.mode === 'auto' ? '智能执行' : voice.mode === 'desktop' ? '电脑任务' : voice.mode === 'thinking' ? '思考模式' : voice.mode === 'command' ? '语音指令' : '语音转写'); renderReceipts(); },
   transcript:(text,final,voice) => {
     $('#instruction').value = text; saveLocal('draft',text);
     if (final && automaticVoice(voice.mode)) state.voiceSubmittedText = text.trim();
@@ -734,7 +746,7 @@ const voiceEngine = createHoldVoice({
   },
   ended:(voice,error) => {
     state.desktopProgress = null;
-    if (voice.mode === 'desktop' && ['busy','offline','model_offline','permissions','incompatible'].includes(voice.result?.data?.status)) {
+    if (['auto','desktop'].includes(voice.mode) && ['busy','offline','model_offline','permissions','incompatible'].includes(voice.result?.data?.status)) {
       state.voiceSubmittedText = null;
       $('#draft-label').textContent = '任务未启动，准备好后可重新提交';
     }
@@ -750,7 +762,7 @@ function beginVoice() {
     if (!state.speechConfigured) throw new Error('请先在 Mac 设置中配置语音服务');
     if (desktopMode() && !state.desktopAvailable) throw new Error(desktopGuidance());
     if (state.voiceMode === 'thinking' && !state.thinkingAvailable) throw new Error('当前连接还未开启思考模式，请更新电脑客户端');
-    $('#instruction').blur(); voiceEngine.start(state.voiceMode);
+    $('#instruction').blur(); voiceEngine.start(smartMode() ? 'auto' : state.voiceMode);
   } catch (error) { notify(error.message,true); }
 }
 let voicePointer = null, voiceOutside = false;
@@ -804,8 +816,10 @@ $$('[data-voice-mode]').forEach(button => button.onclick = () => {
   else if (state.connected && !state.paused) send({type:'desktop.check'});
   voiceUI();
 });
+// Respect an explicit review-before-execution preference. The prior thinking
+// shortcut now has a unified default and is still available on demand.
 const savedVoiceMode = readLocal('voiceMode','command');
-state.voiceMode = ['command','transcribe','classroom','thinking'].includes(savedVoiceMode) ? savedVoiceMode : 'command';
+state.voiceMode = ['command','transcribe','classroom'].includes(savedVoiceMode) ? savedVoiceMode : 'command';
 function updateViewport() {
   const frame = viewportFrame(window.visualViewport,window.innerHeight);
   if (!frame) return;

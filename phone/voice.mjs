@@ -42,7 +42,7 @@ export function createHoldVoice({send, sendAudio, capture, id, changed, transcri
       if (voice.flushed && !voice.stopSent) {
         voice.stopSent = true; voice.phase = 'processing';
         send({type:'voice.stop', id:voice.id}); update();
-        voice.resultTimer = schedule(() => cancel('处理超时，结果未知，请先查看电脑状态'),voice.mode === 'desktop' ? 210000 : 120000);
+        voice.resultTimer = schedule(() => cancel('处理超时，结果未知，请先查看电脑状态'),voice.mode === 'auto' ? 225000 : voice.mode === 'desktop' ? 210000 : 120000);
       }
     } catch (error) { cancel(error.message); }
   }
@@ -50,14 +50,14 @@ export function createHoldVoice({send, sendAudio, capture, id, changed, transcri
     get current() { return current; },
     async start(mode) {
       if (current) return;
-      if (!['command','transcribe','classroom','thinking','desktop'].includes(mode)) throw new Error('语音模式无效');
+      if (!['command','transcribe','classroom','thinking','desktop','auto'].includes(mode)) throw new Error('语音模式无效');
       const voice = {id:id(), mode, phase:'opening', ready:false, frames:[], bytes:0, text:''};
       if (mode === 'classroom') voice.signal = {heard:false, samples:0, peak:0, level:null};
       current = voice; started(voice); update();
       try {
-        const message = {type:'voice.start', id:voice.id, mode:mode === 'classroom' ? 'transcribe' : ['thinking','desktop'].includes(mode) ? 'command' : mode};
+        const message = {type:'voice.start', id:voice.id, mode:mode === 'classroom' ? 'transcribe' : ['thinking','desktop','auto'].includes(mode) ? 'command' : mode};
         if (mode === 'thinking') message.taskMode = 'agent';
-        if (mode === 'desktop') message.taskMode = 'desktop';
+        if (mode === 'desktop' || mode === 'auto') message.taskMode = mode;
         send(message);
         voice.readyTimer = schedule(() => cancel('语音服务连接超时，请重试'),16000);
         voice.limitTimer = schedule(() => cancel('已达到 60 秒，请分段说话'),60000);

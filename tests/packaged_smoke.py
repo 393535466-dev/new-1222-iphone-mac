@@ -143,8 +143,46 @@ async def main():
                 process.terminate()
             await asyncio.wait_for(process.communicate(), 5)
         process = await asyncio.create_subprocess_exec(*base, **options)
-        await read_ready(process)
-        process.stdin.close()
+        ready = await read_ready(process)
+        calls = []
+
+        async def native_simulator():
+            while line := await process.stdout.readline():
+                event = json.loads(line)
+                if event.get("event") != "native":
+                    continue
+                action = event["action"]
+                calls.append(action)
+                data = {"apps": [{"id": "com.tencent.xinWeChat", "name": "微信"}]} if action["op"] == "apps.list" else {}
+                response = {"type": "native.result", "id": event["id"],
+                            "result": {"ok": True, "data": data, "message": "测试回执"}}
+                process.stdin.write((json.dumps(response) + "\n").encode())
+                await process.stdin.drain()
+
+        simulator = asyncio.create_task(native_simulator())
+        try:
+            async with ClientSession(connector=TCPConnector(ssl=trust)) as client:
+                async with client.ws_connect(ready["httpsURL"] + "/ws", origin=ready["httpsURL"]) as ws:
+                    await ws.send_json({"type": "auth", "token": paired["token"]})
+                    assert (await ws.receive_json(timeout=5))["capabilities"]["automatic"]
+                    calls.clear()
+                    import time
+                    durations = []
+                    for i in range(20):
+                        started = time.perf_counter()
+                        await ws.send_json({"type":"instruction", "id":f"auto-{i}", "taskMode":"auto", "text":"帮我打开一下微信。"})
+                        while True:
+                            msg = await ws.receive_json(timeout=5)
+                            if msg["type"] == "result":
+                                assert msg["ok"] and msg["id"] == f"auto-{i}"
+                                durations.append(1000 * (time.perf_counter() - started))
+                                break
+                    assert calls == [{"op":"app.open","appID":"com.tencent.xinWeChat"}] * 20
+                    print("智能执行 20 次本机 HTTPS WebSocket 往返，模拟原生回执，中位 %.2f ms，P95 %.2f ms" %
+                          (sorted(durations)[10], sorted(durations)[18]))
+        finally:
+            process.stdin.close()
+            await asyncio.wait_for(simulator, 5)
         await asyncio.wait_for(process.wait(), 5)
         assert process.returncode == 0
         print('打包程序父进程管道关闭后正常退出并释放端口：通过')

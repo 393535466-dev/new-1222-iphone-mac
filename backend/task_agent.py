@@ -71,6 +71,11 @@ TOOL_SPECS = {
 }
 
 
+DESKTOP_TOOL = {"type": "function", "function": {
+    "name": "request_desktop", "description": "仅明确要求操作可见界面或分析当前屏幕时，单独请求本机读屏。Mac 将向用户展示原话并请求确认。",
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}}
+
+
 def native_tools(allowed_ops=None):
     tools = []
     for name, (op, description, properties, required) in TOOL_SPECS.items():
@@ -87,13 +92,17 @@ def native_tools(allowed_ops=None):
     return tools
 
 
-def parse_tool_response(envelope, apps=()):
+def parse_tool_response(envelope, apps=(), *, desktop=False):
     choice = envelope["choices"][0]
     calls = choice["message"].get("tool_calls")
     if choice.get("finish_reason") != "tool_calls" or not isinstance(calls, list) or not 1 <= len(calls) <= 4:
         raise ValueError("模型没有返回完整的工具调用")
     actions, finish = [], False
     for index, call in enumerate(calls):
+        if (desktop and len(calls) == 1 and call.get("type") == "function"
+                and call.get("function", {}).get("name") == "request_desktop"
+                and json.loads(call["function"]["arguments"]) == {}):
+            return {"decision": "desktop", "actions": [], "finish": False}
         if call.get("type") != "function" or call.get("function", {}).get("name") not in TOOL_SPECS:
             raise ValueError("模型选择了范围外的工具")
         op, _, properties, required = TOOL_SPECS[call["function"]["name"]]
@@ -157,6 +166,14 @@ class TaskModel:
             "max_tokens": 600, "tools": native_tools(payload.get("allowedOps")), "tool_choice": "required", "stream": False,
             "temperature": 0,
         }
+        desktop = payload.get("desktopAllowed") is True
+        if desktop:
+            body["tools"].append(DESKTOP_TOOL)
+            body["messages"][0]["content"] += (
+                "\n首轮另有独立的本机界面工具 request_desktop。仅当用户明确要求读屏、操作应用内部控件、"
+                "在网页内执行任务且原工具无法完整完成时，单独调用它，交由 Mac 展示原话请求确认。"
+                "不要拆开先执行一部分。普通指令优先使用已有工具。问答、教程、否定、目标含糊、"
+                "仅输入文字、联系人、发送、删除、支付或终端命令不可调用该工具。")
         if ai.get("provider", "deepseek") == "deepseek":
             body["thinking"] = {"type": "disabled"}
         async with self.gate:
@@ -170,7 +187,7 @@ class TaskModel:
                     if len(raw) > 64000:
                         raise ValueError("模型回复过大")
                 envelope = json.loads(raw)
-                value = parse_tool_response(envelope, apps)
+                value = parse_tool_response(envelope, apps, desktop=desktop)
                 usage = envelope.get("usage", {})
                 tokens = {k: usage[k] for k in ("prompt_tokens", "completion_tokens", "total_tokens")
                           if type(usage.get(k)) is int and usage[k] >= 0}
@@ -303,7 +320,7 @@ class AgentRunner:
 
     async def _run(self, text, mode, started):
         self.check()
-        if not isinstance(text, str) or not text.strip() or len(text) > 2000 or mode not in {"agent", "quick"}:
+        if not isinstance(text, str) or not text.strip() or len(text) > 2000 or mode not in {"agent", "quick", "auto"}:
             return self.result("clarify", "请输入一句具体任务，最多 2000 字。", started)
         text = text.strip()
         prefixed = questions.split_question(text)
@@ -342,7 +359,13 @@ class AgentRunner:
         for turn in range(MAX_ROUNDS):
             await self.emit({"stage": "planning", "round": turn + 1,
                              "message": "正在理解任务…" if turn == 0 else "正在根据上一步结果选择下一步…"})
-            decision = validate_decision(await self.ask(payload), self.computer.apps)
+            if mode == "auto":
+                payload["desktopAllowed"] = turn == 0 and not self.computer.simulated
+            proposed = await self.ask(payload)
+            if (payload.get("desktopAllowed") and proposed == {"decision": "desktop", "actions": [], "finish": False}):
+                self.check()
+                return self.result("desktop", "等待电脑确认。", started)
+            decision = validate_decision(proposed, self.computer.apps)
             self.check()
             if decision["decision"] != "act":
                 return self.result(decision["decision"], decision["message"] or "请补充要操作的对象。", started)
