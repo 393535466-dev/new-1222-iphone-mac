@@ -1,0 +1,27 @@
+.venv/
+local-cache/
+build/
+dist/
+__pycache__/
+*.pyc
+.DS_Store
+.env*
+*.key
+*.pem
+*.p12
+*.private.json
+
+*.log
+
+# User profiles and local desktop agent runtime
+.palm-skydive/
+*.sock
+*.crt
+*.cer
+*.mobileconfig
+*.sqlite*
+*.db
+*.private.*
+.runtime/
+server-data/
+sessions/

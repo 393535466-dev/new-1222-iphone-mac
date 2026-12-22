@@ -1,0 +1,13 @@
+{
+  "upstream": "https://android.googlesource.com/platform/packages/inputmethods/PinyinIME/+/49aebad1c1cfbbcaa9288ffed5161e79e57c3679/",
+  "commit": "49aebad1c1cfbbcaa9288ffed5161e79e57c3679",
+  "license": "Apache-2.0",
+  "sourceSHA256": {
+    "jni/data/rawdict_utf16_65105_freq.txt": "408700f28a56091fa07f3b849a0f134fbfc71e6b2ae9b3f52973a5b076f599ff",
+    "NOTICE": "b5830d96fb5a7e7e7ebcc295f352846b4b998e78fdc8f9aa68e134d2e4b39986"
+  },
+  "modifications": "Decoded UTF-16, normalized syllables, rounded frequencies, sorted, added project-authored computer vocabulary.",
+  "entries": 65107,
+  "dictionarySHA256": "788696269442a94fcbc4a6f4dae212b372dce518c1da7433fbd772530f9f5dc8",
+  "dictionaryBytes": 1908942
+}
