@@ -51,6 +51,7 @@ async def main():
                 async with client.get(ready['httpsURL'] + '/') as response:
                     html = await response.text()
                     assert html.count('data-page=') == 4
+                    assert 'data-voice-mode="desktop"' in html
                     assert 'data-voice-mode="transcribe"' in html and '<dialog' not in html
                     assert 'id="quick-typing"' in html and 'id="quick-keys"' in html
                     assert 'aria-readonly="true"' in html

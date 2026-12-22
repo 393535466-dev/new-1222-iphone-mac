@@ -98,3 +98,19 @@ test('实际录音适配器在等待尾帧时取消，会释放麦克风并结�
   try{const audio=await capturePCM(()=>{},()=>{});const finishing=audio.finish();audio.cancel();await assert.rejects(finishing,/已取消/);assert.equal(stopped,1);assert.equal(closed,1);}
   finally{if(previous.window===undefined)delete globalThis.window;else globalThis.window=previous.window;if(previous.navigator)Object.defineProperty(globalThis,'navigator',previous.navigator);else delete globalThis.navigator;if(previous.node===undefined)delete globalThis.AudioWorkletNode;else globalThis.AudioWorkletNode=previous.node;}
 });
+
+test('电脑任务沿用实时语音，松手只提交一次，等待 Mac 回执时可停止',async()=>{
+  const f=fixture();
+  await f.engine.start('desktop');
+  const id=f.engine.current.id;
+  assert.deepEqual(f.sent,[{type:'voice.start',id,mode:'command',taskMode:'desktop'}]);
+  f.engine.receive({type:'voice.ready',id});
+  f.frame([1,0]);await f.engine.stop();await f.engine.stop();
+  f.engine.receive({type:'voice.final',id,text:'在网页里搜索 GitHub Actions'});
+  assert.equal(f.sent.filter(m=>m.type==='voice.stop').length,1);
+  assert.equal(f.sent.filter(m=>m.type==='instruction').length,0);
+  assert.equal(f.engine.current.phase,'processing');
+  assert.ok([...f.timers.values()].some(t=>t.ms===210000));
+  f.engine.cancel();
+  assert.deepEqual(f.sent.at(-1),{type:'voice.cancel',id});
+});

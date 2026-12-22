@@ -321,6 +321,18 @@ small {
   padding:6px 3px;
   white-space:nowrap;
 }
+.voice-page .mode-switch:has([data-voice-mode="desktop"]:not([hidden])) button {
+  font-size:clamp(11px,3.3vw,13px);
+  padding-inline:0;
+}
+.voice-page .mode-switch button[hidden] { display:none; }
+#cancel-voice.desktop-stop {
+  color:#ffb6b6;
+  background:#501f27;
+  border-radius:12px;
+  padding:9px 22px;
+  min-height:42px;
+}
 .mode-switch button.selected {
   background:#101216;
   color:var(--text);

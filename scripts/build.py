@@ -78,7 +78,7 @@ shutil.copy2(ROOT / 'branding/MenuBarIcon.png', resources / 'MenuBarIcon.png')
 shutil.copy2(ROOT / 'branding/BrandLockup.png', resources / 'BrandLockup.png')
 
 notice = resources / '第三方组件说明.txt'
-notice.write_text('本产品代码从空白实现，开发过程使用AI辅助。通用第三方组件使用各自许可。\n'
+notice.write_text('掌控 1.3 通过本机组件接入 OpenSkydive（Apache-2.0）。第三方组件使用各自许可。\n'
                   'Python (PSF License)、aiohttp (Apache-2.0)、certifi (MPL-2.0)、PyInstaller (GPL with bootloader exception)。\n'
                   '完整版本见源码requirements.lock.txt。功能图标采用Apple系统SF Symbols；品牌图形及中英文标识由用户提供。\n'
                   '页面内拼音词库衍生自 Android Open Source Project PinyinIME（Apache-2.0），来源、修改说明及许可全文见 phone/pinyin-data/source.json 和 NOTICE。\n', encoding='utf-8')

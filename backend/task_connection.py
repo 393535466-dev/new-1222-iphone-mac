@@ -1,6 +1,7 @@
 """Thinking requests use a background task, leaving manual control responsive."""
 import asyncio
 import time
+from .desktop import DesktopTask
 from .server import Connection, create_app, failure
 from .task_agent import QUERY_OPS, AgentRunner, TaskModel
 from .task_computer import LiveComputer
@@ -10,17 +11,41 @@ class TaskConnection(Connection):
     def __init__(self, *args):
         super().__init__(*args)
         self.runners = {}
-        self.thinking_recordings = set()
+
+    def desktop_enabled(self):
+        return self.secure and not self.state.task_simulated and not self.state.task_preview
+
+    def accept_voice_task(self, mode):
+        return mode in ("standard", "agent") or (mode == "desktop" and self.desktop_enabled())
+
+    async def check_voice_task(self, mode):
+        if mode == "desktop":
+            return await self.state.desktop_factory(self.device_id).preflight()
+        return None
 
     async def send(self, value):
         if value.get("type") == "welcome":
             value = dict(value, capabilities={"thinking": True}, executionMode="simulation" if self.state.task_simulated else "live")
+            if self.desktop_enabled():
+                value["capabilities"]["desktop"] = True
             if self.state.task_preview:
                 value["experience"] = "task-preview"
         await super().send(value)
 
     async def receive(self, value):
         if isinstance(value, dict):
+            if value.get("type") == "desktop.heartbeat":
+                request_id = value.get("id")
+                runner = self.runners.get(request_id) if isinstance(request_id, str) else None
+                if runner and runner is self.state.active_desktop and self.allowed():
+                    runner.heartbeat()
+                return
+            if value.get("type") == "desktop.check":
+                if self.desktop_enabled() and self.allowed():
+                    problem = await self.check_voice_task("desktop")
+                    await self.send({"type": "desktop.ready", "ready": problem is None,
+                                     "message": problem["message"] if problem else ""})
+                return
             if value.get("type") in {"cancel", "voice.cancel"} and isinstance(value.get("id"), str):
                 runner = self.runners.get(value.get("id"))
                 if runner:
@@ -29,28 +54,20 @@ class TaskConnection(Connection):
             if (value.get("type") in {"input", "command"} and isinstance(action, dict)
                     and action.get("op") not in QUERY_OPS | {"apps.icons", "status"}):
                 # Manual control stays responsive and wins over a pending plan.
+                if self.state.active_desktop:
+                    self.state.active_desktop.cancel()
                 for request_id, runner in self.runners.items():
                     self.cancelled.add(request_id)
                     runner.cancel()
         await super().receive(value)
-        if (isinstance(value, dict) and value.get("type") == "voice.start"
-                and value.get("taskMode") == "agent" and value.get("mode") == "command"
-                and self.voice and self.voice["id"] == value.get("id")):
-            self.thinking_recordings.add(self.voice["id"])
-
-    async def result(self, request_id, value, start):
-        try:
-            await super().result(request_id, value, start)
-        finally:
-            self.thinking_recordings.discard(request_id)
 
     async def enqueue(self, value, reserved=False):
         if value.get("type") != "instruction":
             return await super().enqueue(value, reserved)
         request_id = value.get("id")
-        if isinstance(request_id, str) and request_id in self.thinking_recordings:
-            value = dict(value, taskMode="agent")
         if value.get("taskMode") in (None, "standard"):
+            if self.state.active_desktop:
+                self.state.active_desktop.cancel()
             return await super().enqueue(value, reserved)
         if not reserved:
             ok, previous = self.reserve(request_id)
@@ -58,17 +75,17 @@ class TaskConnection(Connection):
                 await self.send(dict(previous, type="result", id=request_id))
                 return
         if self.answer_task and not self.answer_task.done():
-            await self.result(request_id, failure("上一条思考任务仍在处理中，请先完成或停止。"), time.monotonic())
+            await self.result(request_id, failure("上一条任务仍在处理中，请先完成或停止。"), time.monotonic())
             return
         # Reuse Connection's owned background-task slot: disconnect cleanup
         # already cancels and awaits it. Model latency never holds the input queue.
-        self.answer_task = asyncio.create_task(self.run_thinking(value))
+        self.answer_task = asyncio.create_task(self.run_task(value))
 
-    async def run_thinking(self, value):
+    async def run_task(self, value):
         started = time.monotonic()
         try:
             if not self.allowed() or value["id"] in self.cancelled:
-                result = failure("思考任务已取消，尚未执行。")
+                result = failure("任务已取消，尚未执行。")
             else:
                 result = await self.instruction(value)
         except asyncio.CancelledError:
@@ -76,10 +93,31 @@ class TaskConnection(Connection):
         except (ValueError, TypeError, KeyError) as error:
             result = failure(str(error) or "任务格式不正确。")
         except Exception:
-            result = failure("思考任务未完成，请检查连接后重试。")
+            result = failure("任务未完成，请检查连接后重试。")
         await self.result(value["id"], result, started)
 
+    async def desktop(self, value):
+        if not self.desktop_enabled():
+            return failure("电脑任务需要正式版的 HTTPS 配对连接")
+        if self.state.active_desktop:
+            return failure("另一项电脑任务仍在进行，请先停止或等待完成")
+        request_id = value["id"]
+        runner = self.state.desktop_factory(self.device_id)
+        self.state.active_desktop = self.runners[request_id] = runner
+
+        async def emit(stage, message):
+            await self.send({"type": "desktop.progress", "id": request_id, "stage": stage, "message": message})
+
+        try:
+            return await runner.run(value.get("text"), emit,
+                                    lambda: self.allowed() and request_id not in self.cancelled)
+        finally:
+            self.runners.pop(request_id, None)
+            self.state.active_desktop = None
+
     async def instruction(self, value):
+        if value.get("taskMode") == "desktop":
+            return await self.desktop(value)
         if value.get("taskMode") in (None, "standard"):
             return await super().instruction(value)
         if value.get("taskMode") not in ("agent", "quick"):
@@ -89,7 +127,7 @@ class TaskConnection(Connection):
         computer = await self.state.task_computer_factory(value)
         context_ms = round((time.perf_counter() - started) * 1000)
         if not self.allowed() or request_id in self.cancelled:
-            return failure("思考任务已取消，尚未执行。")
+            return failure("任务已取消，尚未执行。")
         async def emit(event):
             if not self.allowed() or request_id in self.cancelled:
                 runner.cancel()
@@ -111,6 +149,8 @@ class TaskConnection(Connection):
 def create_task_app(data_dir, web_root, bridge=None, *, model=None, computer_factory=None, preview=False, simulated=False, **options):
     app = create_app(data_dir, web_root, bridge, connection_factory=TaskConnection, **options)
     state = app["state"]
+    state.active_desktop = None
+    state.desktop_factory = DesktopTask
     state.task_preview = preview
     state.task_simulated = simulated
     async def native_computer(_value):

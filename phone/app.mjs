@@ -1,6 +1,6 @@
 import {NAMESPACE,DEFAULT_SETTINGS,parseSettings,validateAction,requestID,createMovementQueue,SYSTEM_KEYS,MODIFIERS,normalizeWebURL,normalizeKeyboardKey,describeReceiptResult} from './core.mjs';
 import {createPointerController,viewportFrame,padCursorPosition} from './interaction.mjs';
-import {createHoldVoice,capturePCM} from './voice.mjs?v=1.1.0-1101';
+import {createHoldVoice,capturePCM} from './voice.mjs?v=1.3.0-1300';
 import {MAC_ROWS,KEY_LABELS,keyboardAction,bindLocalTyping} from './keyboard.mjs';
 import {APP_PAGE_SIZE,bindAppPageSwipe,createAppIcons} from './apps.mjs?v=1.1.0-1102';
 import {createInlineKeyboard,INLINE_ROWS,INLINE_SYMBOL_ROWS} from './inline-keyboard.mjs';
@@ -29,8 +29,26 @@ const state = {ws:null,connected:false,paused:false,host:'你的 Mac',speechConf
 const appIcons = createAppIcons({request: appIDs => request('command',{action:validateAction({op:'apps.icons',appIDs})},'读取应用图标',{silent:true,timeout:10000}),changed: () => { if (state.page === 'apps') renderApps(); }});
 state.taskPreview = false;
 state.thinkingAvailable = false;
+state.desktopAvailable = false;
+state.desktopIssue = null;
+state.desktopProgress = null;
+function desktopMode() { return state.voiceMode === 'desktop'; }
+function desktopActive() { return desktopMode() && (state.instructionBusy || state.voice?.phase === 'processing'); }
+function sustainDesktop(id) {
+  clearTimeout(state.desktopTimer);
+  if (!desktopActive() || state.desktopProgress?.id !== id || !state.connected || state.paused) return;
+  try { send({type:'desktop.heartbeat',id}); }
+  catch { return; }
+  state.desktopTimer = setTimeout(() => sustainDesktop(id),2000);
+}
+function desktopGuidance() {
+  if (!state.desktopAvailable) return '请重新连接支持电脑任务的 Mac，或手动切换其他模式';
+  if (state.desktopProgress) return state.desktopProgress.message;
+  if (state.desktopIssue && !desktopActive()) return state.desktopIssue;
+  return desktopActive() ? '提交后请在 Mac 核对任务并允许' : '例如「把当前网页放大两级」· 需在 Mac 确认';
+}
 state.executionMode = 'simulation';
-function automaticVoice(mode) { return mode === 'command' || mode === 'thinking'; }
+function automaticVoice(mode) { return mode === 'command' || mode === 'thinking' || mode === 'desktop'; }
 $('#instruction').value = readLocal('draft','');
 $('#typing').value = readLocal('typing','');
 $('#device-name').value = readLocal('deviceName','我的手机');
@@ -57,6 +75,10 @@ function connectionUI(label) {
     }
     $('#send-instruction').textContent = live ? '执行' : '演练';
   }
+  if (desktopMode() && state.connected && !state.voice) $('#voice-hint').textContent = desktopGuidance();
+  $$('[data-voice-mode]').forEach(button => {
+    if (button.dataset.voiceMode === 'desktop') button.hidden = !state.desktopAvailable && !desktopMode();
+  });
   $$('[data-voice-mode="thinking"]').forEach(button => { button.hidden = !state.thinkingAvailable; });
 }
 function ready() { if (!state.connected || state.ws?.readyState !== WebSocket.OPEN) throw new Error('尚未连接电脑，请先完成配对'); if (state.paused) throw new Error('电脑已暂停控制，请在 Mac 菜单栏恢复'); }
@@ -250,14 +272,16 @@ function request(type,payload,label,{timeout = 30000,silent = false} = {}) {
   if (!silent) { receipt(id,label); renderReceipts(); }
   return new Promise((resolve,reject) => {
     const timer = setTimeout(() => { state.pending.delete(id); const item = state.receipts.find(value => value.id === id); if (item) { item.status = '结果未知'; item.message = '未及时收到回执，不会自动重发。请先检查电脑状态。'; renderReceipts(); } reject(new Error('回执超时，执行结果未知，请先检查电脑状态')); },timeout);
-    state.pending.set(id,{resolve,reject,timer,type,label});
+    state.pending.set(id,{resolve,reject,timer,type,label,taskMode:payload.taskMode});
     try { send({type,id,...payload}); } catch (error) { clearTimeout(timer); state.pending.delete(id); reject(error); }
   });
 }
 function applyResult(message) {
   const pending = state.pending.get(message.id);
   const item = state.receipts.find(value => value.id === message.id);
-  if (item) { item.result = message; item.status = taskReceipt(item) ? taskStatus(message.data) : describeReceiptResult(message).status; item.message = message.message || (message.ok ? '电脑已接收操作' : '操作未完成'); renderReceipts(); }
+  if (item) { item.result = message; item.status = message.data?.kind === 'desktop'
+    ? ({done:'待核对',stopped:'已停止',declined:'未执行',unknown:'状态未知'}[message.data.status] || '未完成')
+    : taskReceipt(item) ? taskStatus(message.data) : describeReceiptResult(message).status; item.message = message.message || (message.ok ? '电脑已接收操作' : '操作未完成'); renderReceipts(); }
   if (pending) { clearTimeout(pending.timer); state.pending.delete(message.id); if (message.ok) pending.resolve(message); else pending.reject(new Error(message.message || '电脑未能完成操作')); }
   voiceEngine.receive(message);
   if (Array.isArray(message.data?.apps)) { state.apps = message.data.apps; renderApps(); }
@@ -268,13 +292,16 @@ async function runInstruction(text) {
   const value = text.trim(); if (value === state.voiceSubmittedText) return notify('这条语音已提交，请先查看操作结果；修改文字后可再次发送');
   if (!value) { notify('请先输入一句指令'); return; }
   $('#instruction').blur();
+  if (desktopMode() && !state.desktopAvailable) return notify(desktopGuidance(),true);
+  state.desktopProgress = null;
   state.instructionBusy = true; voiceUI();
   const thinking = state.thinkingAvailable && state.voiceMode === 'thinking';
   const payload = {text:value,context:{}};
   if (thinking) payload.taskMode = 'agent';
-  try { await request('instruction',payload,value,{timeout:thinking ? 30000 : 120000}); }
+  if (desktopMode()) payload.taskMode = 'desktop';
+  try { await request('instruction',payload,value,{timeout:desktopMode() ? 210000 : thinking ? 30000 : 120000}); }
   catch (error) { notify(error.message,true); }
-  finally { state.instructionBusy = false; voiceUI(); }
+  finally { state.instructionBusy = false; state.desktopProgress = null; voiceUI(); }
 }
 function disconnectPending() {
   for (const [id,pending] of state.pending) { clearTimeout(pending.timer); pending.reject(new Error('连接中断，执行结果未知；不会自动重发')); const item = state.receipts.find(value => value.id === id); if (item) { item.status = '结果未知'; item.message = '连接中断；请先检查电脑状态，不会自动重发'; } }
@@ -300,6 +327,8 @@ function connect() {
 function handleMessage(message) {
   if (message.type === 'welcome') {
     if (session && message.deviceID && message.deviceID !== session.deviceID) { state.ws.close(1000,'device mismatch'); session = null; clearLocal('session'); notify('设备身份不匹配，请重新配对',true); return; }
+    state.desktopAvailable = message.capabilities?.desktop === true && message.executionMode === 'live'
+      && message.experience !== 'task-preview' && window.isSecureContext && location.protocol === 'https:';
     state.taskPreview = message.experience === 'task-preview';
     state.thinkingAvailable = message.capabilities?.thinking === true || state.taskPreview;
     state.executionMode = message.executionMode === 'live' ? 'live' : 'simulation';
@@ -307,10 +336,31 @@ function handleMessage(message) {
     state.connected = true; state.paused = Boolean(message.paused); state.retries = 0; state.host = message.host?.name || '你的 Mac'; state.speechConfigured = Boolean(message.speechConfigured); state.apps = Array.isArray(message.apps) ? message.apps : []; appIcons.reset(); connectionUI(); renderApps();
     if (message.permissions?.accessibility === false) notify(state.taskPreview && state.executionMode === 'live'
       ? '实控测试可打开应用和文件；键鼠操作仍需辅助功能权限。' : 'Mac 尚未获得辅助功能权限，请在电脑设置中授权',true);
-    if (!state.paused) loadSettings(); return;
+    if (!state.paused) {
+      loadSettings();
+      if (desktopMode() && state.desktopAvailable) send({type:'desktop.check'});
+    }
+    return;
   }
   if (message.type === 'paused') { state.paused = Boolean(message.paused); connectionUI(); if (state.paused) { resetGesture(true); if (state.voice) cancelVoice('电脑已暂停，转写草稿已保留'); notify('电脑已暂停控制',true); } else loadSettings(); return; }
   if (message.type === 'result') { applyResult(message); return; }
+  if (message.type === 'desktop.ready') {
+    if (!desktopMode() || state.voice || state.instructionBusy) return;
+    state.desktopIssue = message.ready ? null : message.message;
+    voiceUI(); return;
+  }
+  if (message.type === 'desktop.progress') {
+    if (!(state.voice?.mode === 'desktop' && state.voice.id === message.id)
+        && state.pending.get(message.id)?.taskMode !== 'desktop') return;
+    if (state.desktopProgress?.stage === 'stopping') return;
+    state.desktopIssue = null;
+    state.desktopProgress = message;
+    sustainDesktop(message.id);
+    const item = receipt(message.id,'电脑任务');
+    item.status = {pending:'等待确认',thinking:'分析中',acting:'执行中',question:'需要回答',stopping:'停止中'}[message.stage] || '处理中';
+    item.message = message.message;
+    renderReceipts(); voiceUI(); return;
+  }
   if (message.type === 'task.progress' && state.thinkingAvailable) {
     const item = receipt(message.id,message.id === state.voice?.id ? '语音任务' : '思考任务');
     item.status = state.executionMode === 'live' ? '处理中' : '演练中';
@@ -638,12 +688,16 @@ const classroomSignalHint = {
 };
 function voiceUI() {
   const voice = state.voice, phase = voice?.phase;
+  const desktopBusy = desktopActive();
   const thinkingBusy = state.thinkingAvailable && state.voiceMode === 'thinking' && state.instructionBusy;
   $('#record').classList.toggle('recording',phase === 'recording'); $('#record').classList.toggle('waiting',Boolean(voice) && phase !== 'recording');
   $('#record').disabled = state.instructionBusy || phase === 'stopping' || phase === 'processing';
-  $('#cancel-voice').classList.toggle('hidden',!voice && !thinkingBusy);
-  $('#cancel-voice').textContent = thinkingBusy ? (state.executionMode === 'live' ? '停止任务' : '停止演练') : '取消本次语音';
+  $('#cancel-voice').classList.toggle('hidden',!voice && !thinkingBusy && !desktopBusy);
+  $('#cancel-voice').classList.toggle('desktop-stop',desktopBusy);
+  $('#cancel-voice').textContent = desktopBusy ? '停止任务' : thinkingBusy ? (state.executionMode === 'live' ? '停止任务' : '停止演练') : '取消本次语音';
   $('#instruction').readOnly = Boolean(voice);
+  $('#instruction').placeholder = desktopMode() ? '说出或输入要在当前屏幕上完成的任务' : '说话时，文字会实时出现在这里；也可以直接输入指令';
+  if (!state.taskPreview) $('#send-instruction').textContent = desktopMode() ? '提交任务' : '执行';
   $('#send-instruction').disabled = Boolean(voice) || state.instructionBusy || Boolean(state.voiceSubmittedText && $('#instruction').value.trim() === state.voiceSubmittedText);
   $$('[data-voice-mode]').forEach(button => { const selected = button.dataset.voiceMode === state.voiceMode; button.classList.toggle('selected',selected); button.setAttribute('aria-pressed',String(selected)); button.disabled = Boolean(voice) || state.instructionBusy; });
   $('#voice-state').textContent = phase === 'opening' ? '正在准备麦克风，请继续按住' : phase === 'recording' ? '正在听，松开结束' : phase === 'stopping' ? '正在收齐录音…' : phase === 'processing' ? (automaticVoice(voice.mode) ? (state.taskPreview && state.executionMode !== 'live' ? '正在理解并演练…' : '正在理解并执行…') : '正在完成转写…') : thinkingBusy ? (state.executionMode === 'live' ? '正在理解并执行…' : '正在理解并演练…') : '按住说话';
@@ -657,6 +711,12 @@ function voiceUI() {
     $('#voice-hint').textContent = automaticVoice(voice.mode)
       ? '松开后自动执行，不需要再次点击' : '这次只转写，等待你确认后再执行';
   }
+  if (desktopBusy) {
+    $('#voice-state').textContent = {pending:'等待 Mac 确认',thinking:'正在看屏幕',acting:'正在操作 Mac',running:'任务进行中',question:'请在 Mac 回答',stopping:'正在停止任务'}[state.desktopProgress?.stage] || '正在提交任务';
+    $('#voice-hint').textContent = desktopGuidance();
+  } else if (desktopMode() && voice && phase !== 'recording') {
+    $('#voice-hint').textContent = '松开后提交，在 Mac 确认后才会操作';
+  }
   if (state.taskPreview && state.executionMode !== 'live' && voice && phase !== 'recording') $('#voice-hint').textContent = '任务演练 · 不会操作真实电脑';
 }
 const voiceEngine = createHoldVoice({
@@ -666,13 +726,18 @@ const voiceEngine = createHoldVoice({
     if (state.voice?.phase === 'recording') $('#voice-hint').textContent = classroomSignalHint[level];
   },
   changed:voice => { state.voice = voice; voiceUI(); },
-  started:voice => { state.voiceSubmittedText = null; receipt(voice.id,voice.mode === 'thinking' ? '思考模式' : voice.mode === 'command' ? '语音指令' : '语音转写'); renderReceipts(); },
+  started:voice => { state.voiceSubmittedText = null; receipt(voice.id,voice.mode === 'desktop' ? '电脑任务' : voice.mode === 'thinking' ? '思考模式' : voice.mode === 'command' ? '语音指令' : '语音转写'); renderReceipts(); },
   transcript:(text,final,voice) => {
     $('#instruction').value = text; saveLocal('draft',text);
     if (final && automaticVoice(voice.mode)) state.voiceSubmittedText = text.trim();
     $('#draft-label').textContent = final ? automaticVoice(voice.mode) ? '语音已提交，请查看操作结果' : '转写完成，可修改后点执行' : '正在实时转写…';
   },
   ended:(voice,error) => {
+    state.desktopProgress = null;
+    if (voice.mode === 'desktop' && ['busy','offline','model_offline','permissions','incompatible'].includes(voice.result?.data?.status)) {
+      state.voiceSubmittedText = null;
+      $('#draft-label').textContent = '任务未启动，准备好后可重新提交';
+    }
     if (error) { const item = receipt(voice.id,'语音'); if (!voice.result) { item.status = voice.stopSent ? '结果未知' : '已取消'; item.message = error; } notify(error,true); }
     renderReceipts();
   },
@@ -683,6 +748,7 @@ function beginVoice() {
     ready(); if (!window.isSecureContext) throw new Error('语音需要 HTTPS，请使用电脑提供的安全连接');
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) throw new Error('请使用支持麦克风录音的新版 Safari');
     if (!state.speechConfigured) throw new Error('请先在 Mac 设置中配置语音服务');
+    if (desktopMode() && !state.desktopAvailable) throw new Error(desktopGuidance());
     if (state.voiceMode === 'thinking' && !state.thinkingAvailable) throw new Error('当前连接还未开启思考模式，请更新电脑客户端');
     $('#instruction').blur(); voiceEngine.start(state.voiceMode);
   } catch (error) { notify(error.message,true); }
@@ -711,13 +777,33 @@ record.addEventListener('keydown',event => { if ([' ','Enter'].includes(event.ke
 record.addEventListener('keyup',event => { if ([' ','Enter'].includes(event.key)) { event.preventDefault(); voiceEngine.stop(); } });
 record.addEventListener('blur',() => { if (state.voice?.phase === 'recording' || state.voice?.phase === 'opening') cancelVoice('录音已取消，草稿已保留'); });
 function cancelThinkingTask() {
-  if (!state.thinkingAvailable) return;
+  if (!state.thinkingAvailable && !desktopMode()) return;
   for (const [id,pending] of state.pending) {
     if (pending.type === 'instruction') { try { send({type:'cancel',id}); } catch {} }
   }
 }
-$('#cancel-voice').onclick = () => { cancelThinkingTask(); cancelVoice('已取消，尚未执行的操作不会继续'); };
-$$('[data-voice-mode]').forEach(button => button.onclick = () => { if (state.voice || state.instructionBusy || (button.dataset.voiceMode === 'thinking' && !state.thinkingAvailable)) return; state.voiceMode = button.dataset.voiceMode; saveLocal('voiceMode',state.voiceMode); voiceUI(); });
+$('#cancel-voice').onclick = () => {
+  if (desktopActive()) {
+    try {
+      if (state.voice) send({type:'voice.cancel',id:state.voice.id});
+      else cancelThinkingTask();
+      state.desktopProgress = {stage:'stopping',message:'已请求停止，等待 Mac 回执'};
+      voiceUI();
+    } catch { notify('连接不稳定，请在 Mac 查看并停止任务',true); }
+    return;
+  }
+  cancelThinkingTask(); cancelVoice('已取消，尚未执行的操作不会继续');
+};
+$$('[data-voice-mode]').forEach(button => button.onclick = () => {
+  const mode = button.dataset.voiceMode;
+  if (state.voice || state.instructionBusy || (mode === 'thinking' && !state.thinkingAvailable)
+      || (mode === 'desktop' && !state.desktopAvailable)) return;
+  state.voiceMode = mode;
+  state.desktopIssue = null;
+  if (!desktopMode()) saveLocal('voiceMode',mode);
+  else if (state.connected && !state.paused) send({type:'desktop.check'});
+  voiceUI();
+});
 const savedVoiceMode = readLocal('voiceMode','command');
 state.voiceMode = ['command','transcribe','classroom','thinking'].includes(savedVoiceMode) ? savedVoiceMode : 'command';
 function updateViewport() {

@@ -436,6 +436,12 @@ class Connection:
             pass
         await self.result(voice["id"], failure(message), voice["start"])
 
+    def accept_voice_task(self, mode):
+        return mode == "standard"
+
+    async def check_voice_task(self, mode):
+        return None
+
     async def start_voice(self, value):
         request_id = value.get("id")
         if self.voice is not None:
@@ -445,11 +451,15 @@ class Connection:
         if not ok:
             await self.send(dict(previous, type="result", id=request_id))
             return
+        if value.get("taskMode") is not None and (value.get("mode", "command") != "command"
+                or not self.accept_voice_task(value.get("taskMode"))):
+            await self.result(request_id, failure("该连接或录音模式不支持此类任务"), time.monotonic())
+            return
         if not self.secure or not self.allowed() or not speech_configured(self.state.config) or value.get("mode", "command") not in ("command", "dictate", "transcribe"):
             await self.result(request_id, failure("语音需要 HTTPS、有效语音 Key 及 Mac 恢复控制"), time.monotonic())
             return
         from .speech import SpeechSession
-        voice = {"id": request_id, "mode": value.get("mode", "command"), "ready": False, "cancelled": False, "finishing": False, "start": time.monotonic(), "bytes": 0}
+        voice = {"id": request_id, "mode": value.get("mode", "command"), "taskMode": value.get("taskMode"), "ready": False, "cancelled": False, "finishing": False, "start": time.monotonic(), "bytes": 0}
         async def on_event(event):
             if self.voice is voice and not voice["cancelled"]:
                 await self.send(dict(event, id=request_id))
@@ -465,6 +475,12 @@ class Connection:
         voice["timer"] = asyncio.create_task(lifetime())
         async def begin():
             try:
+                problem = await self.check_voice_task(voice["taskMode"])
+                if self.voice is not voice or voice["cancelled"]:
+                    return
+                if problem:
+                    await self.cancel_voice(problem["message"])
+                    return
                 await voice["session"].start()
                 if self.voice is voice and not voice["cancelled"]:
                     voice["ready"] = True
@@ -501,6 +517,8 @@ class Connection:
                     }, voice["start"])
                     return
                 message = {"type": "instruction", "id": voice["id"], "text": text}
+                if voice["taskMode"] is not None:
+                    message["taskMode"] = voice["taskMode"]
                 if voice["mode"] == "dictate":
                     message = {"type": "command", "id": voice["id"], "action": {"op": "keyboard.text", "text": text}}
                 await self.enqueue(message, reserved=True)

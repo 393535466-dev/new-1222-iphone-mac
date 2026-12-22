@@ -349,7 +349,8 @@ class PreviewProtocolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["data"]["decision"], "completed")
                     self.assertEqual(result["data"]["steps"][-1]["action"]["fileID"], "demo-pdf-a")
                     self.assertEqual(len(self.model.inputs), 2)
-                self.assertFalse(connection.thinking_recordings)
+                self.assertIsNone(connection.voice)
+                self.assertNotIn(identity, connection.runners)
 
     async def test_ordinary_commands_bypass_task_agent_and_unknown_modes_do_not_execute(self):
         ws = await self.connect()

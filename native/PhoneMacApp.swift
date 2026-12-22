@@ -14,6 +14,8 @@ struct PhoneMacRebuildApp: App {
             Button(model.paused ? "恢复电脑控制" : "暂停电脑控制") { model.setPaused(!model.paused) }
                 .disabled(!model.running)
             Button("刷新配对码") { model.rotatePair() }.disabled(!model.running || model.httpsURL.isEmpty)
+            Button("启动电脑任务 · OpenSkydive") { model.openDesktopAgent() }
+                .disabled(!model.running || model.paused)
             Button("查看本机日志") { model.openLogs() }
             Divider()
             Button("退出掌控") { NSApp.terminate(nil) }
@@ -177,8 +179,17 @@ struct SettingsView: View {
                         Button("打开 Mac 麦克风设置") { model.openPermission("microphone") }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
+                GroupBox("电脑任务 · OpenSkydive") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("启动后，在手机语音页选择“电脑任务”。每次提交都需要在 Mac 核对并允许。屏幕由这台 Mac 的本机视觉模型分析，手机语音仍使用已配置的转写服务。")
+                        Text("首次使用需为 ZhangKongDesktop 授予辅助功能、屏幕录制和输入监控。按两次 Esc 可停止任务，已执行的操作无法撤销。")
+                            .foregroundStyle(.secondary)
+                        Button("启动电脑任务 · OpenSkydive") { model.openDesktopAgent() }
+                            .disabled(!model.running || model.paused)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
+                }
                 GroupBox("执行结果说明") {
-                    Text("应用列表、当前音量与剪贴板可直接读取核验。鼠标、文字、系统和媒体按键发送后，无法保证目标应用接受，因此会明确显示“尚未核验”。文字原样输入，不自动按回车；暂停、断连和退出时会释放按住的鼠标。模型不能执行任意终端命令。")
+                    Text("应用列表、当前音量与剪贴板可直接读取核验。鼠标、文字、系统和媒体按键发送后，无法保证目标应用接受，因此会明确显示“尚未核验”。文字原样输入，不自动按回车；暂停、断连和退出时会释放按住的鼠标。电脑任务能操作前台应用，请先关闭敏感窗口。")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
                 Button("查看本机日志") { model.openLogs() }

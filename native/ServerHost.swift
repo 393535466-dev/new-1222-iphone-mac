@@ -43,6 +43,17 @@ final class ServerHost: ObservableObject {
     private var permissionTimer: Timer?
     private var generation = UUID()
 
+    func openDesktopAgent() {
+        let helper = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/ZhangKongDesktop.app")
+        if !NSWorkspace.shared.open(helper) {
+            let alert = NSAlert()
+            alert.messageText = "未能启动电脑任务"
+            alert.informativeText = "请先按本版本说明安装 OpenSkydive 本机组件。常用语音指令仍可直接执行。"
+            alert.runModal()
+        }
+    }
+
     func start() {
         guard process == nil else { return }
         errorMessage = ""
