@@ -82,7 +82,7 @@ function connectionUI(label) {
   }
   if (desktopMode() && state.connected && !state.voice) $('#voice-hint').textContent = desktopGuidance();
   $$('[data-voice-mode]').forEach(button => {
-    if (button.dataset.voiceMode === 'command') button.textContent = state.smartAvailable ? '智能执行' : '立即执行';
+    if (button.dataset.voiceMode === 'command') button.textContent = '立即执行';
     if (button.dataset.voiceMode === 'desktop') button.hidden = state.smartAvailable || (!state.desktopAvailable && !desktopMode());
   });
   $$('[data-voice-mode="thinking"]').forEach(button => { button.hidden = !state.thinkingAvailable; });

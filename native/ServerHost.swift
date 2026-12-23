@@ -44,6 +44,10 @@ final class ServerHost: ObservableObject {
     private var generation = UUID()
 
     @Published var desktopStatus = "智能执行 · 正在准备"
+    // Polling observes health. Only startup, explicit reconnect or a permission
+    // transition initiated by this same helper may start a new process.
+    private var launchRequested = true
+    private var lastDesktopPID: pid_t?
     private var launchingDesktop = false
     private var desktopLaunches: [Date] = []
     private let desktopID = "dev.iphonecomputer.zhangkong.desktop"
@@ -56,7 +60,20 @@ final class ServerHost: ObservableObject {
         }
     }
 
+    @Published private(set) var desktopStopped = false
+
+    func stopDesktop() {
+        desktopStopped = true
+        launchRequested = false
+        lastDesktopPID = nil
+        desktopStatus = "智能执行 · 已停止"
+        desktopApp()?.terminate()
+    }
+
     func refreshDesktop() {
+        desktopStopped = false
+        guard !launchingDesktop else { return }
+        launchRequested = true
         desktopLaunches.removeAll()
         if let agent = desktopApp() {
             desktopStatus = "智能执行 · 正在重新连接"
@@ -67,10 +84,14 @@ final class ServerHost: ObservableObject {
     }
 
     private func ensureDesktop() {
-        guard running, !stopping, !launchingDesktop, !paused else { return }
+        guard running, !stopping, !desktopStopped, !launchingDesktop, !paused else { return }
+        let file = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".palm-skydive/zhangkong-status")
         if let agent = desktopApp() {
-            let file = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".palm-skydive/zhangkong-status")
+            if lastDesktopPID != agent.processIdentifier {
+                lastDesktopPID = agent.processIdentifier
+                launchRequested = false
+            }
             let status = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
             let prefix = String(agent.processIdentifier) + " "
             let kind = status.hasPrefix(prefix) ? String(status.dropFirst(prefix.count)) : ""
@@ -79,6 +100,15 @@ final class ServerHost: ObservableObject {
             desktopStatus = message[kind] ?? "智能执行 · 正在连接"
             return
         }
+        if let previous = lastDesktopPID {
+            lastDesktopPID = nil
+            if (try? String(contentsOf: file, encoding: .utf8)) == "\(previous) permissions_granted" {
+                launchRequested = true
+            }
+            if !launchRequested { desktopStopped = true; desktopStatus = "智能执行 · 已停止" }
+        }
+        guard launchRequested else { return }
+        launchRequested = false
         guard FileManager.default.isExecutableFile(atPath: desktopBundle.appendingPathComponent("Contents/MacOS/ZhangKongDesktop").path) else {
             desktopStatus = "智能执行 · 未安装读屏组件"
             return
@@ -97,7 +127,12 @@ final class ServerHost: ObservableObject {
         Task { @MainActor in
             defer { self.launchingDesktop = false }
             do {
-                _ = try await NSWorkspace.shared.openApplication(at: self.desktopBundle, configuration: config)
+                let app = try await NSWorkspace.shared.openApplication(at: self.desktopBundle, configuration: config)
+                if self.desktopStopped || self.stopping {
+                    app.terminate()
+                    return
+                }
+                self.lastDesktopPID = app.processIdentifier
             } catch {
                 self.desktopStatus = "智能执行 · 组件启动失败"
             }

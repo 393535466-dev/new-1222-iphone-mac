@@ -15,6 +15,9 @@ struct PhoneMacRebuildApp: App {
                 .disabled(!model.running)
             Button("刷新配对码") { model.rotatePair() }.disabled(!model.running || model.httpsURL.isEmpty)
             Text(model.desktopStatus)
+            Button(model.desktopStopped ? "启动智能执行" : "停止智能执行") {
+                if model.desktopStopped { model.refreshDesktop() } else { model.stopDesktop() }
+            }.disabled(!model.running || model.paused)
             Button("查看本机日志") { model.openLogs() }
             Divider()
             Button("退出掌控") { NSApp.terminate(nil) }

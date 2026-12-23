@@ -319,7 +319,7 @@ test('电脑任务需显式选择，展示 Mac 确认和停止状态，不影响
 test('默认入口自动接管读屏进度，结束后仍然可以快速执行，确认模式保留',async()=>{
   const ui=await loadPhone();
   ui.phone.handleMessage({type:'welcome',capabilities:{thinking:true,desktop:true,automatic:true},executionMode:'live',speechConfigured:true,apps:[]});
-  assert.equal(ui.element('voice-mode-command').textContent,'智能执行');
+  assert.equal(ui.element('voice-mode-command').textContent,'立即执行');
   assert.equal(ui.element('voice-mode-desktop').hidden,true);
   const task=ui.phone.runInstruction('双击当前页面的文件图标');
   const {id,taskMode}=ui.sent.at(-1);

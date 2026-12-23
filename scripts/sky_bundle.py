@@ -1,6 +1,7 @@
 """Build the local helper with OpenSkydive’s own macOS launcher."""
 from pathlib import Path
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,10 @@ shutil.copyfile(Path(__file__).with_name("sky_coordinates.py"), bridge.with_name
 shutil.copyfile(Path(__file__).resolve().parents[1] / "third_party_licenses/open-skydive/LICENSE",
                 contents / "Resources/OpenSkydive-LICENSE.txt")
 b.write_info_plist(contents / "Info.plist")
+info = contents / "Info.plist"
+metadata = plistlib.loads(info.read_bytes())
+metadata["LSUIElement"] = True
+info.write_bytes(plistlib.dumps(metadata))
 b.write_launcher(contents / "MacOS/ZhangKongDesktop", checkout, Path(sys.executable), bridge)
 b.write_icon(contents / "Resources/ZhangKongDesktop.icns")
 subprocess.run(["codesign", "--force", "--sign", "-", str(root)], check=True)

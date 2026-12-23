@@ -120,7 +120,8 @@ class PalmApp(sky.App):
         if status == "permissions" and self._startup_error.startswith("OpenSkydive needs"):
             with self._mac.adapter.permissions() as permissions:
                 if not list(permissions.missing()) and self._mac.input_monitoring.granted():
-                    self.quit()  # The host relaunches after a new macOS permission grant.
+                    (ROOT / "zhangkong-status").write_text(f"{os.getpid()} permissions_granted")
+                    self.quit()
         if status == "model_offline" and self.model_process and self.model_process.poll() is not None:
             now = time.monotonic()
             if now >= getattr(self, "retry_after", 0):
