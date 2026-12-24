@@ -77,9 +77,6 @@ function connectionUI(label) {
     }
     $('#send-instruction').textContent = live ? '执行' : '演练';
   }
-  if (smartMode() && !state.voice && state.connected && state.speechConfigured) {
-    $('#voice-hint').textContent = state.instructionBusy ? '正在处理指令…' : '直接说任务 · 常用操作立即执行，读屏前会请你确认';
-  }
   if (desktopMode() && state.connected && !state.voice) $('#voice-hint').textContent = desktopGuidance();
   $$('[data-voice-mode]').forEach(button => {
     if (button.dataset.voiceMode === 'command') button.textContent = '立即执行';
@@ -719,9 +716,6 @@ function voiceUI() {
   } else {
     $('#voice-hint').textContent = automaticVoice(voice.mode)
       ? '松开后自动执行，不需要再次点击' : '这次只转写，等待你确认后再执行';
-  }
-  if (smartMode() && voice && phase !== 'recording') {
-    $('#voice-hint').textContent = '自动判断操作方式 · 读屏前会请你确认';
   }
   if (desktopBusy) {
     $('#voice-state').textContent = {pending:'等待 Mac 确认',thinking:'正在看屏幕',acting:'正在操作 Mac',running:'任务进行中',question:'请在 Mac 回答',stopping:'正在停止任务'}[state.desktopProgress?.stage] || '正在提交任务';

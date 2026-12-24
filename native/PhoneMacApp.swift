@@ -14,10 +14,6 @@ struct PhoneMacRebuildApp: App {
             Button(model.paused ? "恢复电脑控制" : "暂停电脑控制") { model.setPaused(!model.paused) }
                 .disabled(!model.running)
             Button("刷新配对码") { model.rotatePair() }.disabled(!model.running || model.httpsURL.isEmpty)
-            Text(model.desktopStatus)
-            Button(model.desktopStopped ? "启动智能执行" : "停止智能执行") {
-                if model.desktopStopped { model.refreshDesktop() } else { model.stopDesktop() }
-            }.disabled(!model.running || model.paused)
             Button("查看本机日志") { model.openLogs() }
             Divider()
             Button("退出掌控") { NSApp.terminate(nil) }
@@ -181,18 +177,8 @@ struct SettingsView: View {
                         Button("打开 Mac 麦克风设置") { model.openPermission("microphone") }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
-                GroupBox("智能执行") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("打开掌控后直接在手机上说话。常用指令直接执行，读屏任务先在 Mac 确认，再由本机视觉模型处理。语音仍使用已配置的转写服务。")
-                        Text("首次使用需为 ZhangKongDesktop 授予辅助功能、屏幕录制和输入监控。按两次 Esc 可停止任务，已执行的操作无法撤销。")
-                            .foregroundStyle(.secondary)
-                        Text(model.desktopStatus)
-                        Button("重新连接智能执行服务") { model.refreshDesktop() }
-                            .disabled(!model.running || model.paused)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(6)
-                }
                 GroupBox("执行结果说明") {
-                    Text("应用列表、当前音量与剪贴板可直接读取核验。鼠标、文字、系统和媒体按键发送后，无法保证目标应用接受，因此会明确显示“尚未核验”。文字原样输入，不自动按回车；暂停、断连和退出时会释放按住的鼠标。电脑任务能操作前台应用，请先关闭敏感窗口。")
+                    Text("应用列表、当前音量与剪贴板可直接读取核验。鼠标、文字、系统和媒体按键发送后，无法保证目标应用接受，因此会明确显示“尚未核验”。文字原样输入，不自动按回车；暂停、断连和退出时会释放按住的鼠标。模型不能执行任意终端命令。")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(6)
                 }
                 Button("查看本机日志") { model.openLogs() }

@@ -11,8 +11,8 @@ import * as inlineKeyboard from '../phone/inline-keyboard.mjs';
 import {createPinyinEngine} from '../phone/pinyin-engine.mjs';
 const pinyin = createPinyinEngine(JSON.parse(await fs.readFile(new URL('../phone/pinyin-data/dict.json',import.meta.url),'utf8')));
 
-async function loadPhone() {
-  const html = await fs.readFile(new URL('../phone/index.html',import.meta.url),'utf8');
+async function loadPhone(legacy = false) {
+  const html = await fs.readFile(new URL('../phone/index.html',import.meta.url),'utf8') + (legacy ? '<button data-voice-mode="desktop"></button>' : '');
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
   const elements = new Map(), timers = new Map(), sent = [], scrolled = []; let serial = 0;
   const element = selector => {
@@ -274,8 +274,8 @@ test('正式客户端通过能力声明启用思考模式，保留主机名与�
   assert.equal(ui.element('#send-instruction').disabled,false);
 });
 
-test('电脑任务需显式选择，展示 Mac 确认和停止状态，不影响原有普通指令',async()=>{
-  const ui=await loadPhone();
+test('兼容旧版电脑任务入口的确认和停止状态',async()=>{
+  const ui=await loadPhone(true);
   const welcome={type:'welcome',capabilities:{thinking:true,desktop:true},executionMode:'live',speechConfigured:true,apps:[]};
   const mode=ui.element('voice-mode-desktop');
   ui.phone.handleMessage({...welcome,executionMode:'simulation'});
@@ -320,7 +320,7 @@ test('默认入口自动接管读屏进度，结束后仍然可以快速执行�
   const ui=await loadPhone();
   ui.phone.handleMessage({type:'welcome',capabilities:{thinking:true,desktop:true,automatic:true},executionMode:'live',speechConfigured:true,apps:[]});
   assert.equal(ui.element('voice-mode-command').textContent,'立即执行');
-  assert.equal(ui.element('voice-mode-desktop').hidden,true);
+  assert.equal(ui.element('voice-mode-desktop').onclick,undefined);
   const task=ui.phone.runInstruction('双击当前页面的文件图标');
   const {id,taskMode}=ui.sent.at(-1);
   assert.equal(taskMode,'auto');

@@ -253,6 +253,7 @@ final class ServerHost: ObservableObject {
 
     func stop() {
         stopping = true
+        stopDesktop()
         actions.shutdown()
         pending.removeAll()
         permissionTimer?.invalidate(); permissionTimer = nil
@@ -269,7 +270,12 @@ final class ServerHost: ObservableObject {
     func setPaused(_ value: Bool) {
         paused = value
         actions.paused = value
-        if value { releasePendingControl() }
+        if value {
+            releasePendingControl()
+            stopDesktop()
+        } else if desktopStopped {
+            refreshDesktop()
+        }
         send(["type": "pause", "paused": value])
     }
     func rotatePair() { send(["type": "rotate-pair"]) }
